@@ -306,10 +306,21 @@ the `.deb` installs under `/opt/<package>/` with a launcher in `bin/`.
 **Verified by the experiment.** For JSON, the bundle is the runtime classpath of `json-ta` minus the jars of the `fml-lsp` distribution:
 5 jars (`json-ta`, `flexo-ontology`, `jackson-databind`, `jackson-core`, `jackson-annotations`).
 
-**Goal.** A task of the build plugin, available to every adapter, that builds this bundle: the runtime classpath of the adapter module
-without its `-ui` module, minus the jars of the server distribution of the same OpenFlexo version, as a folder or an archive with the list
-of its jars; published with the adapter (Artifactory or downloads.openflexo.org, to be decided).
+**Decided with the user (2026-12-17, see `CORE-F-37` in openflexo-core).**
+- **Applied to every adapter.** The build plugin adds the task to every module named `*-ta`, as it adds `jpackage` to the applications.
+- **Server classpath by resolution, not by a list.** The task resolves, in one configuration, the runtime classpath of the adapter
+  module and that of `org.openflexo:fml-lsp` of the same OpenFlexo version, then keeps what the server does not have, compared by Maven
+  coordinates (group and name), not by file name. The build fails if the adapter raises the version of a jar of the server: on one
+  classpath only one version can win.
+- **Form.** A zip holding `lib/*.jar` and a manifest `bundle.json`: identifier and version of the adapter, OpenFlexo version and version of
+  the server it was computed against, the jars with their coordinates and SHA-256, a heap advised for the server (optional).
+- **Publication.** An artifact of classifier `lsp-bundle` added to the existing Maven publication, so the Jenkins job of each adapter
+  publishes it on Artifactory with its jars; it is also copied to downloads.openflexo.org (`VSCODE-F-4` in openflexo-vscode).
+- **First adapters**: those of `mom-challenge`, JSON (validated by the experiment), CSV, DocX, OWL.
 
-**Open questions.** How the task knows the server classpath (a published list from `fml-lsp`, or a dependency on its distribution); the
-form of the bundle (folder, zip, or a VS Code extension per adapter, see `CORE-F-37`); which adapters first (those of `mom-challenge`: JSON,
-CSV, DocX, OWL).
+**Points of attention.** `owl-ta` depends at run time on `owl-ta-rc`, a resource center, which goes into its bundle and is loaded by the
+server; `docx-ta` brings docx4j and `flexoDocumentation`: check that no UI library comes with them, and the memory they need.
+
+**Acceptance criteria.** For JSON the bundle holds the 5 jars of the experiment; with the bundles of JSON, CSV, DocX and OWL on the classpath
+of the server, the units of `mom-challenge` show no diagnostic caused by a missing adapter (`CORE-F-37`); an adapter that raises the
+version of a jar of the server makes the build fail with a message naming it.
