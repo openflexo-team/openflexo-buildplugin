@@ -295,3 +295,21 @@ the `.deb` installs under `/opt/<package>/` with a launcher in `bin/`.
 - Signing and notarization (macOS), code signing (Windows): needs an Apple Developer account and a certificate.
 - `arm64` builds (macOS Apple silicon, Linux) next to `x86_64`.
 - The `.exe` and the Linux packages have not been run by the user yet.
+
+### BUILD-F-10 — A bundle per technology adapter, for the FML language server  ·  `TODO`
+
+**GitHub:** [openflexo-team/openflexo-buildplugin#10](https://github.com/openflexo-team/openflexo-buildplugin/issues/10)
+
+**Problem (2026-12-17).** The FML language server supports a technology adapter when the jars of that adapter are on its classpath
+(`CORE-F-37` in openflexo-core). Nothing produces those jars as a unit today: an experiment had to compute them by hand for `json-ta`.
+
+**Verified by the experiment.** For JSON, the bundle is the runtime classpath of `json-ta` minus the jars of the `fml-lsp` distribution:
+5 jars (`json-ta`, `flexo-ontology`, `jackson-databind`, `jackson-core`, `jackson-annotations`).
+
+**Goal.** A task of the build plugin, available to every adapter, that builds this bundle: the runtime classpath of the adapter module
+without its `-ui` module, minus the jars of the server distribution of the same OpenFlexo version, as a folder or an archive with the list
+of its jars; published with the adapter (Artifactory or downloads.openflexo.org, to be decided).
+
+**Open questions.** How the task knows the server classpath (a published list from `fml-lsp`, or a dependency on its distribution); the
+form of the bundle (folder, zip, or a VS Code extension per adapter, see `CORE-F-37`); which adapters first (those of `mom-challenge`: JSON,
+CSV, DocX, OWL).
