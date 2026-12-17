@@ -270,6 +270,25 @@ dependency left but SableCC itself). The plugin keeps the number 1.4.0, publishe
 
 **Resolution (2026-11-24).** The dependency report (`tools/dependency-report.py`), rerun over the whole workspace, lists 83 libraries and no version with a known vulnerability (OSV); the report of 2026-10-22 had 8. The next step on Jena (the new `org.apache.jena.ontapi`) is an evolution, not a vulnerability.
 
+### BUILD-F-11 — Align the versions of the libraries that several technology adapters bring  ·  `TODO`
+
+**Problem (2026-12-17).** The bundles of the technology adapters for the FML language server (`BUILD-F-10`) are put together on one
+classpath, where only one version of a library can win. Measured on the 24 adapters of the workspace, several bring different versions of
+the same library, outside the central versions of `OpenFlexoThirdParty`:
+- Jackson: 2.22 (`json-ta`, `rest-ta`) against 2.12.4 (`java-ta`);
+- Jena: 5.6.0 (`owl-ta`) against 2.7.1 and `jena-iri` 0.9.2 (`oslc-ta`);
+- JAXB and its API: 4.0.9 (`docx-ta`), 4.0.2 (`jdbc-ta`), 2.3.6 (`opc-ua-ta`), with `jakarta.xml.bind-api`, `istack-commons-runtime`,
+  `jakarta.activation-api` and `angus-activation` following;
+- pdfbox `fontbox`: 2.0.37 (`pdf-ta`) against 3.0.8 (`docx-ta`);
+- `org.jetbrains:annotations`: 24.0.1 (`markdown-ta`) against 26.1.0 (`opc-ua-ta`);
+- `jcl-over-slf4j`: 2.0.17, 2.0.18, 2.0.20, 1.6.1 (removed by the alignment of `org.slf4j` decided in `BUILD-F-10`).
+
+The application has the same question when it ships several adapters.
+
+**Goal.** A central version (or a reason not to) for each of these libraries, so that any set of adapters can share a classpath.
+
+**Acceptance criteria.** Recomputing the bundles of the 24 adapters shows no library in two versions, or each remaining case is explained.
+
 ## Packaging
 
 ### BUILD-F-9 — A `jpackage` task for the applications  ·  `DONE` (2026-10-24), follow-ups open
@@ -296,7 +315,7 @@ the `.deb` installs under `/opt/<package>/` with a launcher in `bin/`.
 - `arm64` builds (macOS Apple silicon, Linux) next to `x86_64`.
 - The `.exe` and the Linux packages have not been run by the user yet.
 
-### BUILD-F-10 — A bundle per technology adapter, for the FML language server  ·  `TODO`
+### BUILD-F-10 — A bundle per technology adapter, for the FML language server  ·  `IN PROGRESS`
 
 **GitHub:** [openflexo-team/openflexo-buildplugin#10](https://github.com/openflexo-team/openflexo-buildplugin/issues/10)
 
@@ -306,7 +325,7 @@ the `.deb` installs under `/opt/<package>/` with a launcher in `bin/`.
 **Verified by the experiment.** For JSON, the bundle is the runtime classpath of `json-ta` minus the jars of the `fml-lsp` distribution:
 5 jars (`json-ta`, `flexo-ontology`, `jackson-databind`, `jackson-core`, `jackson-annotations`).
 
-**Decided with the user (2026-12-17, see `CORE-F-37` in openflexo-core).**
+**Decided with the user (2026-12-17, see `CORE-F-37` in openflexo-core; the reference was changed by G7 below).**
 - **Applied to every adapter.** The build plugin adds the task to every module named `*-ta`, as it adds `jpackage` to the applications.
 - **Server classpath by resolution, not by a list.** The task resolves, in one configuration, the runtime classpath of the adapter
   module and that of `org.openflexo:fml-lsp` of the same OpenFlexo version, then keeps what the server does not have, compared by Maven
@@ -318,8 +337,57 @@ the `.deb` installs under `/opt/<package>/` with a launcher in `bin/`.
   publishes it on Artifactory with its jars; it is also copied to downloads.openflexo.org (`VSCODE-F-4` in openflexo-vscode).
 - **First adapters**: those of `mom-challenge`, JSON (validated by the experiment), CSV, DocX, OWL.
 
+**Measured (2026-12-17, composite openflexo-dev, a throw-away init script).** The 24 modules named `*-ta` of the workspace all resolve.
+JSON 5 jars (2.6 MB, those of the experiment), CSV 3 (0.3 MB), OWL 22 (12.1 MB, `owl-ta-rc` included), DocX 28 (18.9 MB, no UI library);
+the largest are kafka (20.5 MB), opc-ua (19.7 MB) and docx. One adapter raises a version of the server: `opc-ua-ta`, `slf4j-api`
+2.0.18 to 2.0.20 (the server gets 2.0.18 through jgit, opc-ua the central version `SLF4J`). Several bundles contradict one another
+(`BUILD-F-11`). `diagram-ta` brings `gina-core` and `diana` in its non-UI module. `fml-lsp` adds to the core runtime (`flexo-foundation`,
+`fml-parser`, `flexo-foundation-rm`: 70 jars) only 7 jars (`fml-lsp`, lsp4j, xtend, xbase), and the 24 bundles computed against the
+core runtime are identical to those computed against `fml-lsp`.
+
+**Decided with the user (2026-12-17, phase 2).**
+- **G7 – The reference is the core runtime, not `fml-lsp`.** A bundle is the runtime of the adapter minus that of `flexo-foundation`,
+  `fml-parser` and `flexo-foundation-rm` of the same OpenFlexo version (helpers of the plugin, no new module): it is complete in any
+  headless host built on the core that loads FML units (the language server, `openflexo-server`), not only in `fml-lsp`. `bundle.json`
+  names these three coordinates. The check that a version is raised is made against both the core runtime and the runtime of `fml-lsp`.
+- **G2 – The build fails on a raised version**, and `slf4j` is aligned: the plugin forces every `org.slf4j` module to the central
+  `SLF4J` in all the builds (this also removes the `jcl-over-slf4j` conflicts between bundles).
+- **G3 – Conflicts between bundles**: the manifests carry the coordinates of every jar; the VS Code extension keeps the highest version of
+  a module present in several bundles and warns (`VSCODE-F-1`); the conflicts measured are recorded in `BUILD-F-11`, to align the central
+  versions.
+- **G1 – One code for both manifests.** The plugin writes the jar list of `bundle.json` and of the manifest of the server distribution
+  (`CORE-F-38`, a `lspServer { }` block declared by `fml-lsp` only), in the same format.
+- **G6** – `diagram-ta` is only noted here (not one of the first adapters).
+- **After the review (2026-12-17).** A failing bundle blocks the publication of its adapter, jar included (strict: a conflict is fixed
+  at the source; a missing or stale `fml-lsp` on Artifactory blocks the jobs of the adapters until the core is published). `slf4j` is
+  forced with `useVersion`, which may also lower a newer version asked by a library: one version everywhere, raised centrally when
+  needed. The jar of every adapter carries `Implementation-Version`, so that the server lists the adapters with their version.
+- The bundle is built by a task `lspBundle`, run by the publication or on request; `compile` and `test` do not change. The plugin stays
+  `0.4`, published again (`BUILD-F-6`: one line consumes it): the Jenkins jobs of the 3.0 line must refresh their dependencies once.
+
 **Points of attention.** `owl-ta` depends at run time on `owl-ta-rc`, a resource center, which goes into its bundle and is loaded by the
-server; `docx-ta` brings docx4j and `flexoDocumentation`: check that no UI library comes with them, and the memory they need.
+server; the memory of the server with several adapters; the snapshots of Artifactory are those of 2026-11-28 (no build is triggered by a
+push, `JENKINS-D-2`): a bundle computed by Jenkins is only as recent as the core published before it.
+
+**Progress (2026-12-17) — implemented in the plugin, not published yet.**
+- `lspBundle` (a `Zip`, `build/distributions/<module>-<version>-lsp-bundle.zip`) in every `*-ta` module, added to the `mavenJava`
+  publication with the classifier `lsp-bundle`; `lspBundleManifest` writes `bundle.json` and fails when the adapter changes the version of
+  a module of the core runtime or of the runtime of `fml-lsp` (up or down). Jars only (a packaging pom, `org.apache.wink:wink` of
+  `oslc-ta`, is left out). `bundle.json`: `name` (the module, `json-ta`: the identifier of the adapter is only known at run time),
+  `version`, `openflexoVersion`, `reference` (the three modules of the core runtime), `checkedAgainst` (`fml-lsp`), `jars` (`file` as
+  `lib/<jar>`, `coordinates`, `sha256`, the format of the manifest of the server), `heap` when a `lspBundle { heap = '...' }` block gives
+  it. The jar of each adapter carries `Implementation-Title` / `Implementation-Version`, so that the server lists the adapters with their
+  version (`CORE-F-37`).
+- The plugin forces every `org.slf4j` module but `slf4j-log4j12` to `SLF4J` (2.0.20).
+- Checked in the composite: the 24 bundles build; JSON 5 jars, CSV 3, DocX 28, OWL 22; `opc-ua-ta` passes once `slf4j` is aligned;
+  `oslc-ta` (14 tests) and `opc-ua-ta-test` (8) stay green; published to a temporary Maven repository, `json-ta` gives its jar and its
+  `-lsp-bundle.zip`. With the four bundles on the classpath of `bin/fml-lsp` (`FML_LSP_CLASSPATH`), the six units of `mom-challenge` go
+  from 166 errors to none, the four adapters are listed with their version, the heap after GC stays under 61 MB.
+- Reviewed (`openflexo-reviewer`); fixed after it: the pom in the bundle of `oslc-ta`, the jar paths of `bundle.json`, the lookup of
+  `openflexo` in a parent project and `Configuration.setVisible` (both removed by Gradle 10/11), the versions of the adapters.
+- Left: the plugin `0.4` published again by its Jenkins job, then a build of `openflexo-core-3.0` (the core and `fml-lsp` on Artifactory),
+  then the jobs of the four adapters, each with its dependencies refreshed once. A standalone build of an adapter resolves
+  `org.openflexo:fml-lsp` and the core from Artifactory: not tried yet.
 
 **Acceptance criteria.** For JSON the bundle holds the 5 jars of the experiment; with the bundles of JSON, CSV, DocX and OWL on the classpath
 of the server, the units of `mom-challenge` show no diagnostic caused by a missing adapter (`CORE-F-37`); an adapter that raises the

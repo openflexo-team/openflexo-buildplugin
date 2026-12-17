@@ -58,6 +58,27 @@ class OpenFlexoJPackage {
     List<String> extraArgs = []
 }
 
+/**
+ * Settings of the distribution of the FML language server, available as <code>lspServer { ... }</code> in a project that applies
+ * <code>application</code> (CORE-F-38: only <code>fml-lsp</code> declares it). Setting <code>manifest</code> turns it on: the manifest is
+ * written at the root of the <code>distZip</code>, which is published with the classifier <code>dist</code>.
+ */
+class OpenFlexoLspServer {
+    /** Name of the manifest at the root of the distribution (for instance fml-lsp.json); null: no manifest, nothing published. */
+    String manifest
+    /** Environment variable whose classpath the start scripts add to theirs (the bundles of the technology adapters); null for none. */
+    String classpathVariable
+}
+
+/**
+ * Settings of the bundle of a technology adapter for the FML language server, available as <code>lspBundle { ... }</code> in every
+ * module named <code>*-ta</code> (BUILD-F-10).
+ */
+class OpenFlexoLspBundle {
+    /** Heap advised for a server that loads this adapter (for instance 1g), written in bundle.json; null for no advice. */
+    String heap
+}
+
 class OpenFlexoThirdParty {
     static final String JACKSON = "2.22.4"
     static final String GUAVA = "33.7.2-jre"
@@ -653,6 +674,235 @@ class OpenFlexoConvention {
  */
 class OpenFlexoBuild implements Plugin<Project> {
 
+    /** The core runtime the bundles of the technology adapters are computed against (BUILD-F-10, decision G7) */
+    private static final List<String> LSP_CORE_RUNTIME = ['flexo-foundation', 'fml-parser', 'flexo-foundation-rm']
+
+    /**
+     * A resolvable configuration of <code>p</code> that resolves the runtime jars of the supplied dependencies, given lazily: the OpenFlexo
+     * version is only known once the build script has run. Its attributes are set explicitly: reading those of runtimeClasspath while the
+     * plugin is applied would freeze the toolchain before a build script sets it (formod does)
+     */
+    private static org.gradle.api.artifacts.Configuration lspConfiguration(Project p, String name, Closure<List<Object>> dependencies) {
+        def conf = p.configurations.create(name) {
+            canBeConsumed = false
+            canBeResolved = true
+        }
+        def objects = p.objects
+        conf.attributes { attrs ->
+            attrs.attribute(org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
+                    objects.named(org.gradle.api.attributes.Usage, org.gradle.api.attributes.Usage.JAVA_RUNTIME))
+            attrs.attribute(org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE,
+                    objects.named(org.gradle.api.attributes.Category, org.gradle.api.attributes.Category.LIBRARY))
+            attrs.attribute(org.gradle.api.attributes.LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
+                    objects.named(org.gradle.api.attributes.LibraryElements, org.gradle.api.attributes.LibraryElements.JAR))
+            attrs.attribute(org.gradle.api.attributes.Bundling.BUNDLING_ATTRIBUTE,
+                    objects.named(org.gradle.api.attributes.Bundling, org.gradle.api.attributes.Bundling.EXTERNAL))
+            attrs.attribute(org.gradle.api.attributes.java.TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE,
+                    objects.named(org.gradle.api.attributes.java.TargetJvmEnvironment, org.gradle.api.attributes.java.TargetJvmEnvironment.STANDARD_JVM))
+        }
+        conf.withDependencies { deps ->
+            dependencies.call().each { deps.add(it instanceof org.gradle.api.artifacts.Dependency ? it : p.dependencies.create(it)) }
+        }
+        return conf
+    }
+
+    /**
+     * The modules of a resolved configuration with their artifact: "group:name" -> [version, file]. The components of a project (a module
+     * of the same build, or of an included build in a composite) are named by their published coordinates.
+     */
+    private static Map<String, List<Object>> lspModules(org.gradle.api.artifacts.Configuration conf) {
+        def versions = [:]
+        conf.incoming.resolutionResult.allComponents.each { c ->
+            if (c.moduleVersion != null) versions[c.id] = c.moduleVersion
+        }
+        def modules = [:]
+        conf.incoming.artifacts.artifacts.each { a ->
+            // Jars only: a dependency on a packaging pom (org.apache.wink:wink in oslc-ta) resolves the .pom as an artifact
+            if (!a.file.name.endsWith('.jar')) return
+            def mv = versions[a.id.componentIdentifier]
+            def key = mv != null ? "${mv.group}:${mv.name}".toString() : a.file.name
+            modules[key] = [mv != null ? mv.version : null, a.file]
+        }
+        return modules
+    }
+
+    /**
+     * The jar list of a manifest (bundle.json of an adapter, manifest of the server), in one format: path of the jar in the archive
+     * (lib/...), Maven coordinates, SHA-256, sorted by path
+     */
+    private static List<Map<String, String>> lspJarEntries(Map<String, List<Object>> modules) {
+        return modules.collect { key, value ->
+            File file = value[1] as File
+            [file: "lib/${file.name}".toString(), coordinates: value[0] != null ? "${key}:${value[0]}".toString() : null, sha256: sha256(file)]
+        }.sort { it.file }
+    }
+
+    private static String sha256(File file) {
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        file.withInputStream { input ->
+            byte[] buffer = new byte[65536]
+            int n
+            while ((n = input.read(buffer)) > 0) digest.update(buffer, 0, n)
+        }
+        return digest.digest().encodeHex().toString()
+    }
+
+    private static void writeJson(File file, Map content) {
+        file.parentFile.mkdirs()
+        file.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(content)) + '\n'
+    }
+
+    /**
+     * Adds the artifact produced by <code>task</code> to the Maven publication of <code>p</code>, which the Jenkins job publishes on
+     * Artifactory with the jars
+     */
+    private static void publishWith(Project p, Object task, String classifier) {
+        p.pluginManager.withPlugin('maven-publish') {
+            p.extensions.getByType(org.gradle.api.publish.PublishingExtension).publications
+                    .withType(MavenPublication).matching { it.name == 'mavenJava' }.configureEach {
+                it.artifact(task) { artifact -> artifact.classifier = classifier }
+            }
+        }
+    }
+
+    /**
+     * The block <code>lspServer { }</code> of a project that applies <code>application</code> (CORE-F-38): once it names a manifest, a
+     * task writes it (version, main class, JVM options, jars with coordinates and SHA-256), the <code>distZip</code> holds it at its root
+     * and is published with the classifier <code>dist</code>, and the start scripts add the classpath of <code>classpathVariable</code>.
+     */
+    private static void configureLspServer(Project p) {
+        def cfg = p.extensions.create('lspServer', OpenFlexoLspServer)
+        p.afterEvaluate {
+            if (cfg.classpathVariable) {
+                def variable = cfg.classpathVariable
+                p.tasks.named('startScripts') {
+                    // The scripts are generated again when the variable changes
+                    inputs.property('lspClasspathVariable', variable)
+                    doLast {
+                        // After the line that sets the classpath of the application, in both scripts: the jars of the variable come
+                        // after those of the server, so that they cannot replace one of its jars
+                        def edit = { File script, String pattern, String addition ->
+                            def matcher = script.text =~ pattern
+                            if (!matcher.find()) {
+                                throw new org.gradle.api.GradleException("Cannot add ${variable} to ${script.name}: no line sets the classpath (the template of the start scripts changed?)")
+                            }
+                            script.text = script.text.replaceFirst(pattern, '$1' + java.util.regex.Matcher.quoteReplacement(addition))
+                        }
+                        edit(unixScript, /(?m)^(CLASSPATH=.*)$/, '\n[ -n "$' + variable + '" ] && CLASSPATH="$CLASSPATH:$' + variable + '"')
+                        edit(windowsScript, /(?m)^(set CLASSPATH=.*)$/, '\r\nif defined ' + variable + ' set CLASSPATH=%CLASSPATH%;%' + variable + '%')
+                    }
+                }
+            }
+            if (!cfg.manifest) return
+            def manifestFile = p.layout.buildDirectory.file("lsp-server/${cfg.manifest}")
+            def runtime = p.configurations.getByName('runtimeClasspath')
+            def jar = p.tasks.named('jar')
+            def writeManifest = p.tasks.register('lspServerManifest') {
+                description = "Writes ${cfg.manifest}, the manifest of the distribution of ${p.name}."
+                group = 'Distribution'
+                dependsOn(jar, runtime)
+                outputs.file(manifestFile)
+                outputs.upToDateWhen { false }
+                doLast {
+                    def modules = [:]
+                    File jarFile = jar.get().archiveFile.get().asFile
+                    modules["${p.group}:${p.name}".toString()] = [p.version.toString(), jarFile]
+                    modules.putAll(lspModules(runtime))
+                    writeJson(manifestFile.get().asFile, [
+                            name           : p.name,
+                            version        : p.version.toString(),
+                            openflexoVersion: p.rootProject.openflexo.openflexoVersion,
+                            mainClass      : p.extensions.getByName('application').mainClass.get(),
+                            jvmOptions     : p.extensions.getByType(OpenFlexoJPackage).jvmOptions,
+                            classpathVariable: cfg.classpathVariable,
+                            jars           : lspJarEntries(modules)
+                    ])
+                }
+            }
+            // At the root of the distribution, next to bin/ and lib/: in the zip and in installDist
+            p.extensions.getByType(org.gradle.api.distribution.DistributionContainer).getByName('main').contents { from(writeManifest) }
+            // Published with the classifier dist; the archive itself keeps its name, and so its root folder, fml-lsp-<version>/,
+            // the same as in distTar (a classifier on the archive would rename that folder too)
+            publishWith(p, p.tasks.named('distZip'), 'dist')
+        }
+    }
+
+    /**
+     * The bundle of a technology adapter for the FML language server (BUILD-F-10): the runtime of the adapter module minus the core
+     * runtime (LSP_CORE_RUNTIME) of the same OpenFlexo version, compared by Maven coordinates, with a bundle.json; published with the
+     * classifier <code>lsp-bundle</code>. The build fails when the adapter raises the version of a module of the core runtime or of the
+     * runtime of fml-lsp: on one classpath only one version can win.
+     */
+    private static void configureLspBundle(Project p) {
+        def cfg = p.extensions.create('lspBundle', OpenFlexoLspBundle)
+        // The language server lists the adapters it finds with the version of their jar (CORE-F-37)
+        p.tasks.named('jar', org.gradle.api.tasks.bundling.Jar) {
+            manifest.attributes('Implementation-Title': p.name, 'Implementation-Version': p.version.toString())
+        }
+        // On the root project: the implicit lookup in a parent project fails from Gradle 10
+        def version = { p.rootProject.openflexo.openflexoVersion }
+        def core = lspConfiguration(p, 'lspCoreRuntime', { LSP_CORE_RUNTIME.collect { "org.openflexo:${it}:${version()}".toString() } })
+        def coreWithAdapter = lspConfiguration(p, 'lspCoreRuntimeWithAdapter', {
+            LSP_CORE_RUNTIME.collect { "org.openflexo:${it}:${version()}".toString() } + [p.dependencies.project(path: p.path)]
+        })
+        def server = lspConfiguration(p, 'lspServerRuntime', { ["org.openflexo:fml-lsp:${version()}".toString()] })
+        def serverWithAdapter = lspConfiguration(p, 'lspServerRuntimeWithAdapter', {
+            ["org.openflexo:fml-lsp:${version()}".toString(), p.dependencies.project(path: p.path)]
+        })
+        def manifestFile = p.layout.buildDirectory.file('lsp-bundle/bundle.json')
+        // The jars of the bundle, computed once per build when the task runs
+        def bundleJars = { ->
+            def reference = lspModules(core)
+            lspModules(coreWithAdapter).findAll { key, value -> !reference.containsKey(key) }
+        }
+
+        def writeManifest = p.tasks.register('lspBundleManifest') {
+            description = "Checks and writes bundle.json, the manifest of the bundle of ${p.name} for the FML language server."
+            group = 'Distribution'
+            dependsOn(core, coreWithAdapter, server, serverWithAdapter)
+            outputs.file(manifestFile)
+            outputs.upToDateWhen { false }
+            doLast {
+                def raised = []
+                [[core, coreWithAdapter, 'the core runtime'], [server, serverWithAdapter, 'the FML language server']].each { pair ->
+                    def alone = lspModules(pair[0])
+                    lspModules(pair[1]).each { key, value ->
+                        if (alone.containsKey(key) && alone[key][0] != value[0]) {
+                            raised << "${key} ${alone[key][0]} (${pair[2]}) to ${value[0]}"
+                        }
+                    }
+                }
+                if (!raised.isEmpty()) {
+                    throw new org.gradle.api.GradleException("The bundle of ${p.name} for the FML language server cannot be built: the adapter changes the version of "
+                            + raised.unique().join(', ') + '. Only one version can be on the classpath of the server: align it (OpenFlexoThirdParty).')
+                }
+                def coreModules = lspModules(core)
+                def content = [
+                        name            : p.name,
+                        version         : p.version.toString(),
+                        openflexoVersion: version(),
+                        reference       : LSP_CORE_RUNTIME.collect { "org.openflexo:${it}".toString() }
+                                .collect { "${it}:${coreModules[it] ? coreModules[it][0] : version()}".toString() },
+                        checkedAgainst  : "org.openflexo:fml-lsp:${version()}".toString(),
+                        jars            : lspJarEntries(bundleJars())
+                ]
+                if (cfg.heap) content.heap = cfg.heap
+                writeJson(manifestFile.get().asFile, content)
+            }
+        }
+
+        def bundle = p.tasks.register('lspBundle', org.gradle.api.tasks.bundling.Zip) {
+            description = "Builds the bundle of ${p.name} for the FML language server: its jars that the core runtime does not have, and bundle.json."
+            group = 'Distribution'
+            dependsOn(writeManifest)
+            archiveClassifier.set('lsp-bundle')
+            destinationDirectory.set(p.layout.buildDirectory.dir('distributions'))
+            from(writeManifest)
+            into('lib') { from { bundleJars().values().collect { it[1] } } }
+        }
+        publishWith(p, bundle, 'lsp-bundle')
+    }
+
     /**
      * Exposes each public method of the helpers (a method that returns a dependency notation) as a closure of the extra
      * properties of the project and of its subprojects (evaluated later), so that a build script can call it as <code>connie()</code>.
@@ -863,6 +1113,24 @@ class OpenFlexoBuild implements Plugin<Project> {
             // jpackage task for the applications
             def subproject = delegate as Project // 'project' is the root one inside this closure
             pluginManager.withPlugin('application') { OpenFlexoBuild.configureJPackage(subproject) }
+            // The distribution of the FML language server, for the project that declares lspServer { } (CORE-F-38)
+            pluginManager.withPlugin('application') { OpenFlexoBuild.configureLspServer(subproject) }
+            // The bundle of each technology adapter for the FML language server (BUILD-F-10)
+            if (subproject.name.endsWith('-ta')) {
+                OpenFlexoBuild.configureLspBundle(subproject)
+            }
+
+            // One version of slf4j everywhere, the central one (BUILD-F-10, decision G2): a library brought by two paths in two versions
+            // otherwise makes the bundle of an adapter raise the version the server has (opc-ua-ta: 2.0.20 against 2.0.18 through jgit).
+            // slf4j-log4j12 is left alone: its 2.x is only a Maven relocation (to slf4j-reload4j), without jar, that Gradle does not follow
+            configurations.configureEach {
+                resolutionStrategy.eachDependency { org.gradle.api.artifacts.DependencyResolveDetails details ->
+                    if (details.requested.group == 'org.slf4j' && details.requested.name != 'slf4j-log4j12') {
+                        details.useVersion(OpenFlexoThirdParty.SLF4J)
+                        details.because('central version of slf4j (BUILD-F-10)')
+                    }
+                }
+            }
 
             // Bytecode floor is Java 17. Compiles, tests and runs on a Java 17 toolchain by default,
             // whatever JDK launches Gradle; -PjavaVersion=21 (or 25) runs everything on that JDK instead.
