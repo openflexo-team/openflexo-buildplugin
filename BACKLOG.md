@@ -272,6 +272,8 @@ dependency left but SableCC itself). The plugin keeps the number 1.4.0, publishe
 
 ### BUILD-F-11 — Align the versions of the libraries that several technology adapters bring  ·  `TODO`
 
+**GitHub:** [openflexo-team/openflexo-buildplugin#11](https://github.com/openflexo-team/openflexo-buildplugin/issues/11)
+
 **Problem (2026-12-17).** The bundles of the technology adapters for the FML language server (`BUILD-F-10`) are put together on one
 classpath, where only one version of a library can win. Measured on the 24 adapters of the workspace, several bring different versions of
 the same library, outside the central versions of `OpenFlexoThirdParty`:
@@ -385,9 +387,14 @@ push, `JENKINS-D-2`): a bundle computed by Jenkins is only as recent as the core
   from 166 errors to none, the four adapters are listed with their version, the heap after GC stays under 61 MB.
 - Reviewed (`openflexo-reviewer`); fixed after it: the pom in the bundle of `oslc-ta`, the jar paths of `bundle.json`, the lookup of
   `openflexo` in a parent project and `Configuration.setVisible` (both removed by Gradle 10/11), the versions of the adapters.
-- Left: the plugin `0.4` published again by its Jenkins job, then a build of `openflexo-core-3.0` (the core and `fml-lsp` on Artifactory),
-  then the jobs of the four adapters, each with its dependencies refreshed once. A standalone build of an adapter resolves
-  `org.openflexo:fml-lsp` and the core from Artifactory: not tried yet.
+- **Published (2026-12-17).** Plugin `0.4` republished (`openflexo-buildplugin-3.0` #28), then two cascades (`openflexo-core-3.0` #162 and
+  #163, each followed by the adapters): the `-lsp-bundle.zip` of 21 adapters is on Artifactory (`openflexo-snapshot`), each from the last
+  build of its adapter, sizes as measured locally (JSON 2.4 MB, DocX 17.3 MB, OWL 11.0 MB). Missing: `mcp-ta` (its job fails before
+  Gradle: `gradlew` is not executable in git, mode 100644), `capella-ta` (no Jenkins job until `openflexo-capella-3.0` was created on 2026-12-18, from `openflexo-json-3.0`; its first build publishes it), `b-ta` (`formod-3.0` is not in the cascade).
+- **Naming on Artifactory.** The bundle is deployed before the jar, so Artifactory gives it the snapshot number of the previous build and
+  replaces the file of that build: the latest `-lsp-bundle.zip` carries the number of the previous jar (`json-ta-3.0-…-154-lsp-bundle.zip`
+  next to `…-155.jar`) but was created by the same deploy as the latest jar. A client that asks for `3.0-SNAPSHOT` with the classifier
+  gets the latest bundle; one that pairs a bundle with a jar by their timestamped number does not.
 
 **Acceptance criteria.** For JSON the bundle holds the 5 jars of the experiment; with the bundles of JSON, CSV, DocX and OWL on the classpath
 of the server, the units of `mom-challenge` show no diagnostic caused by a missing adapter (`CORE-F-37`); an adapter that raises the
