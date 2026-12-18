@@ -389,8 +389,11 @@ push, `JENKINS-D-2`): a bundle computed by Jenkins is only as recent as the core
   `openflexo` in a parent project and `Configuration.setVisible` (both removed by Gradle 10/11), the versions of the adapters.
 - **Published (2026-12-17).** Plugin `0.4` republished (`openflexo-buildplugin-3.0` #28), then two cascades (`openflexo-core-3.0` #162 and
   #163, each followed by the adapters): the `-lsp-bundle.zip` of 21 adapters is on Artifactory (`openflexo-snapshot`), each from the last
-  build of its adapter, sizes as measured locally (JSON 2.4 MB, DocX 17.3 MB, OWL 11.0 MB). Missing: `mcp-ta` (its job fails before
-  Gradle: `gradlew` is not executable in git, mode 100644), `capella-ta` (no Jenkins job until `openflexo-capella-3.0` was created on 2026-12-18, from `openflexo-json-3.0`; its first build publishes it), `b-ta` (`formod-3.0` is not in the cascade).
+  build of its adapter, sizes as measured locally (JSON 2.4 MB, DocX 17.3 MB, OWL 11.0 MB). Missing at first: `mcp-ta` (its job failed before
+  Gradle: `gradlew` was not executable in git), `capella-ta` (no Jenkins job), `b-ta` (`formod-3.0` is not in the cascade). On 2026-12-18,
+  `gradlew` made executable (`openflexo-mcp-3.0` #9) and the job `openflexo-capella-3.0` created (#1, UNSTABLE on its own tests,
+  `CAPELLA-D-1` and the inspectors test of the template): both bundles are on Artifactory. Only `b-ta` is left (`formod-3.0` is not in
+  the cascade).
 - **Naming on Artifactory.** The bundle is deployed before the jar, so Artifactory gives it the snapshot number of the previous build and
   replaces the file of that build: the latest `-lsp-bundle.zip` carries the number of the previous jar (`json-ta-3.0-…-154-lsp-bundle.zip`
   next to `…-155.jar`) but was created by the same deploy as the latest jar. A client that asks for `3.0-SNAPSHOT` with the classifier
