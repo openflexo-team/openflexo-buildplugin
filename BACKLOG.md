@@ -317,7 +317,7 @@ the `.deb` installs under `/opt/<package>/` with a launcher in `bin/`.
 - `arm64` builds (macOS Apple silicon, Linux) next to `x86_64`.
 - The `.exe` and the Linux packages have not been run by the user yet.
 
-### BUILD-F-10 — A bundle per technology adapter, for the FML language server  ·  `IN PROGRESS`
+### BUILD-F-10 — A bundle per technology adapter, for the FML language server  ·  `DONE`
 
 **GitHub:** [openflexo-team/openflexo-buildplugin#10](https://github.com/openflexo-team/openflexo-buildplugin/issues/10)
 
@@ -402,3 +402,11 @@ push, `JENKINS-D-2`): a bundle computed by Jenkins is only as recent as the core
 **Acceptance criteria.** For JSON the bundle holds the 5 jars of the experiment; with the bundles of JSON, CSV, DocX and OWL on the classpath
 of the server, the units of `mom-challenge` show no diagnostic caused by a missing adapter (`CORE-F-37`); an adapter that raises the
 version of a jar of the server makes the build fail with a message naming it.
+
+**Resolution (2026-12-18).** The acceptance criteria are met (above). `formod-3.0` #2 (started by hand on 2026-12-18) built and published the
+bundle of `b-ta`: the 24 adapters of the workspace have their `-lsp-bundle.zip` on Artifactory. Left apart: `formod-3.0` is not in the
+Jenkins cascade, so the bundle of `b-ta` is only as recent as the last build started by hand; the versions to align between adapters are
+`BUILD-F-11`.
+
+**Decided with the user (2026-12-18).** `formod-3.0` stays out of the cascade, started by hand: rebuild it after a change of the core or of
+the build plugin that its bundle must follow.
